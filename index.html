@@ -9,12 +9,17 @@
   h1{font-size:22px}
   button{padding:12px 18px;border:0;border-radius:10px;background:#3b82f6;color:#fff;font-size:16px;margin:4px 4px 4px 0;cursor:pointer}
   button.sec{background:#333}
+  button.red{background:#dc2626}
+  button.green{background:#16a34a}
   textarea{width:100%;height:90px;background:#1c1c1c;color:#eee;border:1px solid #333;border-radius:8px;box-sizing:border-box;font-size:12px;margin:6px 0}
   .box{background:#1a1a1a;border-radius:12px;padding:16px;margin:14px 0}
   .hide{display:none}
   progress{width:100%;height:18px}
   #log{font-size:14px;max-height:200px;overflow:auto;color:#9ca3af}
   p.s{color:#9ca3af;font-size:14px;margin:4px 0}
+  #code{font-size:42px;font-weight:700;letter-spacing:4px;text-align:center;margin:16px 0;font-variant-numeric:tabular-nums}
+  #list{max-height:260px;overflow:auto;margin:10px 0}
+  .it{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px;word-break:break-all}
 </style>
 </head>
 <body>
@@ -49,11 +54,24 @@
   <button class="sec" onclick="copy('answer')">Copia codice</button>
 </div>
 
+<!-- CONFERMA 8 CIFRE -->
+<div id="confirmBox" class="box hide">
+  <p>🔐 Verifica: lo stesso codice deve comparire su <b>entrambi</b> i dispositivi.</p>
+  <div id="code">--------</div>
+  <button class="green" onclick="confirmCode(true)">✔ Il codice coincide</button>
+  <button class="red" onclick="confirmCode(false)">✖ Non coincide</button>
+  <p id="waitPeer" class="s"></p>
+</div>
+
+<!-- INVIO -->
 <div id="sendBox" class="box hide">
-  <p>Seleziona le foto dalla galleria (puoi sceglierle tutte):</p>
-  <input type="file" id="files" accept="image/*,video/*" multiple>
-  <br><br>
-  <button onclick="sendFiles()">🚀 Invia</button>
+  <p>Aggiungi foto dalla galleria (puoi farlo più volte):</p>
+  <input type="file" id="files" accept="image/*,video/*" multiple onchange="addFiles()">
+  <p id="count" class="s">Nessun file</p>
+  <button class="sec" onclick="selAll(true)">☑ Seleziona tutto</button>
+  <button class="sec" onclick="selAll(false)">☐ Deseleziona tutto</button>
+  <div id="list"></div>
+  <button onclick="sendFiles()">🚀 Invia selezionati</button>
 </div>
 
 <div id="progBox" class="box hide">
@@ -67,6 +85,8 @@ const $ = id => document.getElementById(id);
 const CH = 16384;
 const cfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 let pc, dc, role;
+let offerStr = '', answerStr = '';
+let confirmed = false, peerOk = false;
 
 const enc = d => btoa(JSON.stringify(d));
 const dec = s => JSON.parse(atob(s.trim()));
@@ -87,18 +107,44 @@ function waitIce(p){
   });
 }
 
+/* ---------- CODICE DI 8 CIFRE ---------- */
+async function pairCode(){
+  const data = new TextEncoder().encode(offerStr + '|' + answerStr);
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  const n = new DataView(hash).getUint32(0);
+  const s = String(n % 100000000).padStart(8, '0');
+  return s.slice(0,4) + ' ' + s.slice(4);
+}
+
 function setupChannel(ch){
   dc = ch;
   ch.binaryType = 'arraybuffer';
-  ch.onopen = () => {
-    status('Connesso ✅');
+  ch.onopen = async () => {
+    status('Connesso — verifica il codice');
     hide('pcBox'); hide('phoneBox');
-    show('progBox');
-    if (role === 'phone') show('sendBox');
-    else $('progText').textContent = 'In attesa delle foto dal telefono…';
+    $('code').textContent = await pairCode();
+    show('confirmBox');
   };
   ch.onclose = () => status('Connessione chiusa');
   ch.onmessage = onMsg;
+}
+
+function confirmCode(ok){
+  if (!ok){
+    dc.close(); pc.close();
+    status('Codice diverso: connessione annullata ❌');
+    hide('confirmBox');
+    return;
+  }
+  confirmed = true;
+  dc.send(JSON.stringify({ t:'ok' }));
+  status('Codice confermato ✅');
+  hide('confirmBox');
+  if (role === 'phone') show('sendBox');
+  show('progBox');
+  $('progText').textContent = role === 'pc'
+    ? 'In attesa delle foto dal telefono…'
+    : (peerOk ? 'Pronto: scegli le foto e invia' : 'In attesa che il PC confermi il codice…');
 }
 
 /* ---------- PC ---------- */
@@ -108,11 +154,16 @@ async function rolePC(){
   setupChannel(pc.createDataChannel('foto'));
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
-  $('offer').value = enc(pc.localDescription);
+  offerStr = enc(pc.localDescription);
+  $('offer').value = offerStr;
 }
 async function applyAnswer(){
-  try { await pc.setRemoteDescription(dec($('answerIn').value)); status('Connessione in corso…'); }
-  catch(e){ alert('Codice non valido'); }
+  try {
+    const s = $('answerIn').value.trim();
+    await pc.setRemoteDescription(dec(s));
+    answerStr = s;
+    status('Connessione in corso…');
+  } catch(e){ alert('Codice non valido'); }
 }
 
 /* ---------- TELEFONO ---------- */
@@ -121,19 +172,56 @@ function rolePhone(){
 }
 async function makeAnswer(){
   try {
+    const s = $('offerIn').value.trim();
     pc = new RTCPeerConnection(cfg);
     pc.ondatachannel = e => setupChannel(e.channel);
-    await pc.setRemoteDescription(dec($('offerIn').value));
+    await pc.setRemoteDescription(dec(s));
+    offerStr = s;
     await pc.setLocalDescription(await pc.createAnswer());
     await waitIce(pc);
-    $('answer').value = enc(pc.localDescription);
+    answerStr = enc(pc.localDescription);
+    $('answer').value = answerStr;
     status('Ora incolla la risposta sul PC…');
   } catch(e){ alert('Codice non valido'); }
 }
 
+/* ---------- LISTA FILE ---------- */
+let pool = [];
+
+function addFiles(){
+  const inp = $('files');
+  for (const f of inp.files){
+    const dup = pool.some(p => p.f.name === f.name && p.f.size === f.size && p.f.lastModified === f.lastModified);
+    if (!dup) pool.push({ f, on:true });
+  }
+  inp.value = '';
+  render();
+}
+function selAll(v){ pool.forEach(p => p.on = v); render(); }
+function updCount(){
+  const n = pool.filter(p => p.on).length;
+  $('count').textContent = pool.length ? `${n} selezionati su ${pool.length}` : 'Nessun file';
+}
+function render(){
+  const l = $('list');
+  l.innerHTML = '';
+  pool.forEach(p => {
+    const d = document.createElement('label');
+    d.className = 'it';
+    const c = document.createElement('input');
+    c.type = 'checkbox';
+    c.checked = p.on;
+    c.onchange = () => { p.on = c.checked; updCount(); };
+    d.append(c, `${p.f.name} (${(p.f.size/1048576).toFixed(1)} MB)`);
+    l.append(d);
+  });
+  updCount();
+}
+
 /* ---------- INVIO ---------- */
 async function sendFiles(){
-  const files = [...$('files').files];
+  if (!confirmed || !peerOk) return alert('Aspetta che anche il PC confermi il codice');
+  const files = pool.filter(p => p.on).map(p => p.f);
   if (!files.length) return alert('Seleziona almeno una foto');
   const total = files.reduce((a,f)=>a+f.size,0);
   let sent = 0;
@@ -165,12 +253,10 @@ async function pickDir(){
     $('dirName').textContent = 'Cartella: ' + dirHandle.name;
   } catch(e){}
 }
-
 async function uniqueName(name){
   try { await dirHandle.getFileHandle(name); return Date.now() + '_' + name; }
   catch { return name; }
 }
-
 async function openFile(m){
   cur = { name:m.name, parts:[], w:null };
   if (dirHandle){
@@ -198,11 +284,18 @@ async function closeFile(){
 function onMsg(e){
   if (typeof e.data === 'string'){
     const m = JSON.parse(e.data);
+    if (m.t === 'ok'){
+      peerOk = true;
+      if (role === 'phone' && confirmed) $('progText').textContent = 'Pronto: scegli le foto e invia';
+      return;
+    }
+    if (role !== 'pc' || !confirmed) return; // il PC accetta file solo dopo la conferma
     if (m.t === 'start'){ nTot = m.n; nDone = 0; }
     else if (m.t === 'file') chain = chain.then(() => openFile(m));
     else if (m.t === 'end') chain = chain.then(closeFile);
     else if (m.t === 'done') chain = chain.then(() => { $('progText').textContent = `Completato: ${nDone} file ricevuti ✅`; });
   } else {
+    if (role !== 'pc' || !confirmed) return;
     const b = e.data;
     chain = chain.then(() => cur.w ? cur.w.write(b) : cur.parts.push(b));
   }
